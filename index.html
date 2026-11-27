@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0f172a">
+  <title>Suivi Stage Data · Lucas Assié</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="wrap header-inner">
+      <div class="brand-group">
+        <img src="icon.svg" alt="" width="30" height="30" class="brand-icon">
+        <div>
+          <h1>Stages Data 2027</h1>
+          <p class="subtitle">Lucas Assié</p>
+        </div>
+      </div>
+
+      <nav id="top-nav" class="view-nav" aria-label="Pages principales" hidden>
+        <button type="button" class="nav-pill" data-nav-view="veille" aria-current="page">
+          <span>À traiter</span>
+          <span id="badge-veille" class="nav-count">0</span>
+        </button>
+        <button type="button" class="nav-pill" data-nav-view="attente">
+          <span>En attente</span>
+          <span id="badge-attente" class="nav-count">0</span>
+        </button>
+        <button type="button" class="nav-pill" data-nav-view="recap">
+          <span>Historique</span>
+          <span id="badge-recap" class="nav-count">0</span>
+        </button>
+      </nav>
+
+      <div id="header-actions" class="header-actions" hidden>
+        <button type="button" id="btn-new" class="btn btn-primary btn-sm">+ Ajouter</button>
+        <button type="button" id="btn-signout" class="btn btn-ghost btn-sm">Déconnexion</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap main-content">
+    <!-- Connexion / Inscription -->
+    <section id="auth-section" class="auth-card" aria-labelledby="auth-title">
+      <h2 id="auth-title">Accéder à mon suivi</h2>
+      <p class="auth-desc">Connecte-toi pour retrouver tes candidatures sur PC et iPhone.</p>
+
+      <div class="auth-tabs" role="tablist" aria-label="Mode d'authentification">
+        <button type="button" role="tab" id="tab-signin" aria-selected="true" class="tab-btn active">Connexion</button>
+        <button type="button" role="tab" id="tab-signup" aria-selected="false" class="tab-btn">Créer mon compte</button>
+      </div>
+
+      <form id="auth-form" novalidate>
+        <div class="field">
+          <label for="auth-email">Adresse e-mail</label>
+          <span id="auth-email-hint" class="hint">Ex. assie.lucas06@gmail.com</span>
+          <input
+            type="email"
+            id="auth-email"
+            name="email"
+            value="assie.lucas06@gmail.com"
+            autocomplete="username"
+            spellcheck="false"
+            enterkeyhint="next"
+            required
+            aria-describedby="auth-email-hint"
+            data-error="auth-email-error"
+          >
+          <div id="auth-email-error" class="error-msg">
+            <span role="img" aria-label="Erreur">❌</span> Saisis une adresse e-mail valide.
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="auth-password">Mot de passe</label>
+          <span id="auth-password-hint" class="hint">Minimum 6 caractères</span>
+          <div class="password-row">
+            <input
+              type="password"
+              id="auth-password"
+              name="password"
+              autocomplete="current-password"
+              minlength="6"
+              enterkeyhint="done"
+              required
+              aria-describedby="auth-password-hint"
+              data-error="auth-password-error"
+            >
+            <button type="button" id="toggle-password" class="btn btn-secondary" aria-pressed="false" aria-label="Afficher le mot de passe">Afficher</button>
+          </div>
+          <div id="auth-password-error" class="error-msg">
+            <span role="img" aria-label="Erreur">❌</span> Le mot de passe doit contenir au moins 6 caractères.
+          </div>
+        </div>
+
+        <p id="auth-feedback" class="feedback" role="status" aria-live="polite"></p>
+        <button type="submit" id="auth-submit" class="btn btn-primary btn-full">Se connecter</button>
+      </form>
+    </section>
+
+    <!-- Application principale -->
+    <div id="app-section" hidden>
+      <div id="seed-banner" class="seed-banner" hidden>
+        <div>
+          <strong>Importer tes 26 candidatures existantes ?</strong>
+          <p>Toutes les lignes de ton Google Sheet peuvent être importées en 1 clic.</p>
+        </div>
+        <button type="button" id="btn-import-seed" class="btn btn-primary">Importer</button>
+      </div>
+
+      <!-- PAGE 1 : À TRAITER (Veille du matin) -->
+      <section id="view-veille" class="page-view" aria-labelledby="title-veille">
+        <div class="page-head">
+          <div>
+            <h2 id="title-veille">Offres à traiter</h2>
+            <p class="page-desc">1. Ouvre l'offre → 2. Prépare lettre/CV → 3. Clique « C'est envoyé ».</p>
+          </div>
+          <div class="page-head-actions">
+            <button type="button" id="btn-semi-auto" class="btn btn-secondary btn-sm">🔍 Chercher sur Workday / HelloWork</button>
+            <button type="button" class="btn btn-ghost btn-sm btn-refresh-trigger">↻ Actualiser</button>
+          </div>
+        </div>
+
+        <div id="veille-cards" class="cards-grid"></div>
+        <p id="veille-empty" class="empty-state" hidden>Aucune offre à traiter pour le moment.</p>
+      </section>
+
+      <!-- PAGE 2 : EN ATTENTE & RELANCES -->
+      <section id="view-attente" class="page-view" aria-labelledby="title-attente" hidden>
+        <div class="page-head">
+          <div>
+            <h2 id="title-attente">Candidatures en attente</h2>
+            <p class="page-desc">Les relances à faire (J+7) apparaissent en haut en orange.</p>
+          </div>
+          <div class="page-head-actions">
+            <label class="toggle-chip">
+              <input type="checkbox" id="attente-only-due">
+              <span>À relancer uniquement (<span id="attente-due-count">0</span>)</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="attente-cards" class="cards-grid"></div>
+        <p id="attente-empty" class="empty-state" hidden>Aucune candidature en attente.</p>
+      </section>
+
+      <!-- PAGE 3 : HISTORIQUE COMPLET (Miroir Sheet) -->
+      <section id="view-recap" class="page-view" aria-labelledby="title-recap" hidden>
+        <div class="page-head">
+          <div>
+            <h2 id="title-recap">Historique complet</h2>
+            <p class="page-desc">Toutes tes candidatures (miroir de ton Google Sheet).</p>
+          </div>
+          <button type="button" id="btn-export-csv" class="btn btn-secondary btn-sm">Télécharger CSV</button>
+        </div>
+
+        <section class="kpis" aria-label="Chiffres clés">
+          <button type="button" class="kpi-card" data-kpi-filter="all">
+            <span class="kpi-label">Total</span>
+            <strong id="kpi-total" class="kpi-value">0</strong>
+          </button>
+          <button type="button" class="kpi-card kpi-todo" data-kpi-filter="todo">
+            <span class="kpi-label">À traiter</span>
+            <strong id="kpi-todo" class="kpi-value">0</strong>
+          </button>
+          <button type="button" class="kpi-card" data-kpi-filter="active">
+            <span class="kpi-label">En attente</span>
+            <strong id="kpi-active" class="kpi-value">0</strong>
+          </button>
+          <button type="button" class="kpi-card kpi-alert" data-kpi-filter="relance">
+            <span class="kpi-label">À relancer</span>
+            <strong id="kpi-relance" class="kpi-value">0</strong>
+          </button>
+          <button type="button" class="kpi-card kpi-success" data-kpi-filter="entretien">
+            <span class="kpi-label">Entretiens</span>
+            <strong id="kpi-entretien" class="kpi-value">0</strong>
+          </button>
+          <button type="button" class="kpi-card kpi-muted" data-kpi-filter="refus">
+            <span class="kpi-label">Refusées</span>
+            <strong id="kpi-refus" class="kpi-value">0</strong>
+          </button>
+        </section>
+
+        <section class="toolbar" aria-label="Filtres">
+          <input
+            type="search"
+            id="filter-search"
+            placeholder="Rechercher une entreprise, un poste ou une ville…"
+            aria-label="Rechercher une candidature"
+            enterkeyhint="search"
+            class="search-input"
+          >
+          <select id="filter-statut" aria-label="Filtrer par statut">
+            <option value="">Tous les statuts</option>
+            <option value="À postuler">À postuler</option>
+            <option value="Candidature envoyée">Candidature envoyée</option>
+            <option value="Relancée">Relancée</option>
+            <option value="Entretien programmé">Entretien programmé</option>
+            <option value="Entretien passé">Entretien passé</option>
+            <option value="Offre reçue">Offre reçue</option>
+            <option value="Sans réponse">Sans réponse</option>
+            <option value="Refusée">Refusée</option>
+            <option value="Abandonnée">Abandonnée</option>
+          </select>
+        </section>
+
+        <div tabindex="0" role="region" aria-labelledby="table-caption" class="table-wrapper">
+          <table id="candidatures-table">
+            <caption id="table-caption" class="visually-hidden">Historique complet des candidatures</caption>
+            <thead>
+              <tr>
+                <th scope="col">Entreprise</th>
+                <th scope="col">Poste</th>
+                <th scope="col">Lieu</th>
+                <th scope="col">Statut</th>
+                <th scope="col">Date</th>
+                <th scope="col">Relance</th>
+                <th scope="col">Détails</th>
+              </tr>
+            </thead>
+            <tbody id="candidatures-tbody"></tbody>
+          </table>
+        </div>
+        <p id="empty-state" class="empty-state" hidden>Aucun résultat.</p>
+      </section>
+    </div>
+  </main>
+
+  <!-- Barre mobile iPhone -->
+  <nav id="mobile-bar" class="bottom-bar" aria-label="Navigation mobile" hidden>
+    <button type="button" class="btn-tab-mob" data-nav-view="veille" aria-current="page">
+      <span>À traiter</span>
+      <span id="mob-badge-veille" class="mob-badge">0</span>
+    </button>
+    <button type="button" class="btn-tab-mob" data-nav-view="attente">
+      <span>Attente</span>
+      <span id="mob-badge-attente" class="mob-badge">0</span>
+    </button>
+    <button type="button" class="btn-tab-mob" data-nav-view="recap">
+      <span>Historique</span>
+      <span id="mob-badge-recap" class="mob-badge">0</span>
+    </button>
+    <button type="button" id="mob-new" class="btn btn-primary btn-sm">+</button>
+  </nav>
+
+  <!-- Modal Préparer / Modifier une candidature -->
+  <dialog id="candidature-dialog" closedby="any" aria-labelledby="dialog-title">
+    <div class="dialog-header">
+      <h1 id="dialog-title">Candidature</h1>
+      <button type="button" id="btn-close-dialog" class="btn btn-ghost" aria-label="Fermer">✕</button>
+    </div>
+    <form id="candidature-form" class="dialog-form" novalidate>
+      <input type="hidden" id="f-id">
+
+      <!-- Bloc Lettre & Envoi mis tout en haut pour aller vite -->
+      <div class="quick-prep-box">
+        <div class="label-row">
+          <label for="f-lettre">Lettre de motivation / Mail prêt</label>
+          <div class="prep-btns">
+            <a id="btn-site-dialog" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" hidden>Ouvrir le site ↗</a>
+            <button type="button" id="btn-copy-letter" class="btn btn-secondary btn-sm">Copier</button>
+            <button type="button" id="btn-print-letter" class="btn btn-primary btn-sm">Télécharger PDF</button>
+            <a id="btn-mailto-dialog" href="#" class="btn btn-secondary btn-sm" hidden>Ouvrir Mail ✉</a>
+          </div>
+        </div>
+        <textarea id="f-lettre" rows="6" placeholder="Texte de ta lettre de motivation…"></textarea>
+        <p id="dialog-cv-hint" class="hint" style="margin:0.35rem 0 0;"></p>
+      </div>
+
+      <div class="form-grid" style="margin-top:0.9rem;">
+        <div class="field">
+          <label for="f-entreprise">Entreprise *</label>
+          <input type="text" id="f-entreprise" required autofocus data-error="err-entreprise">
+          <div id="err-entreprise" class="error-msg"><span role="img" aria-label="Erreur">❌</span> Indique le nom de l'entreprise.</div>
+        </div>
+        <div class="field">
+          <label for="f-poste">Poste *</label>
+          <input type="text" id="f-poste" required data-error="err-poste">
+          <div id="err-poste" class="error-msg"><span role="img" aria-label="Erreur">❌</span> Indique l'intitulé du stage.</div>
+        </div>
+        <div class="field">
+          <label for="f-statut">Statut</label>
+          <select id="f-statut">
+            <option value="À postuler">À postuler</option>
+            <option value="Candidature envoyée">Candidature envoyée</option>
+            <option value="Relancée">Relancée</option>
+            <option value="Entretien programmé">Entretien programmé</option>
+            <option value="Entretien passé">Entretien passé</option>
+            <option value="Offre reçue">Offre reçue</option>
+            <option value="Sans réponse">Sans réponse</option>
+            <option value="Refusée">Refusée</option>
+            <option value="Abandonnée">Abandonnée</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-lieu">Ville</label>
+          <input type="text" id="f-lieu" placeholder="Toulouse, Albi, Castres, Rodez">
+        </div>
+        <div class="field">
+          <label for="f-lien">Lien de l'offre</label>
+          <input type="url" id="f-lien" placeholder="https://...">
+        </div>
+        <div class="field">
+          <label for="f-cv">CV conseillé</label>
+          <select id="f-cv">
+            <option value="">Non défini</option>
+            <option value="CV_Lucas_Assie_Data.pdf">CV_Lucas_Assie_Data.pdf (Portails / Workday)</option>
+            <option value="CV_Lucas_Assie.pdf">CV_Lucas_Assie.pdf (Mail direct / PME)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-date">Date d'envoi</label>
+          <input type="date" id="f-date">
+        </div>
+        <div class="field">
+          <label for="f-relance">Relance prévue</label>
+          <input type="date" id="f-relance">
+        </div>
+      </div>
+
+      <details class="more-fields">
+        <summary>Plus d'infos (entreprise, contact, priorité, notes)</summary>
+        <div class="form-grid" style="margin-top:0.75rem;">
+          <div class="field">
+            <label for="f-source">Source</label>
+            <select id="f-source">
+              <option value="Site de l'entreprise">Site de l'entreprise</option>
+              <option value="Hellowork">Hellowork</option>
+              <option value="Welcome to the Jungle">Welcome to the Jungle</option>
+              <option value="LinkedIn">LinkedIn</option>
+              <option value="Indeed">Indeed</option>
+              <option value="Candidature spontanée">Candidature spontanée</option>
+              <option value="Réseau / Recommandation">Réseau / Recommandation</option>
+              <option value="Autre">Autre</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="f-mode">Mode</label>
+            <select id="f-mode">
+              <option value="Présentiel">Présentiel</option>
+              <option value="Hybride">Hybride</option>
+              <option value="Télétravail">Télétravail</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="f-priorite">Priorité</label>
+            <select id="f-priorite">
+              <option value="Haute">Haute</option>
+              <option value="Moyenne" selected>Moyenne</option>
+              <option value="Basse">Basse</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="f-entretien">Date d'entretien</label>
+            <input type="date" id="f-entretien">
+          </div>
+          <div class="field">
+            <label for="f-contact">Contact</label>
+            <input type="text" id="f-contact">
+          </div>
+          <div class="field">
+            <label for="f-email-tel">Email / Téléphone</label>
+            <input type="text" id="f-email-tel">
+          </div>
+        </div>
+        <div class="field">
+          <label for="f-action">Action à faire</label>
+          <input type="text" id="f-action">
+        </div>
+        <div class="field">
+          <label for="f-analyse">Ce que fait l'entreprise (besoins Data)</label>
+          <textarea id="f-analyse" rows="3"></textarea>
+        </div>
+        <div class="field">
+          <label for="f-notes">Notes</label>
+          <textarea id="f-notes" rows="2"></textarea>
+        </div>
+      </details>
+
+      <div class="dialog-footer">
+        <button type="button" id="btn-delete" class="btn btn-danger" hidden>Supprimer</button>
+        <div class="dialog-actions-right">
+          <button type="button" id="btn-cancel-dialog" class="btn btn-secondary">Fermer</button>
+          <button type="submit" class="btn btn-primary">Enregistrer</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirmation suppression -->
+  <dialog id="confirm-dialog" closedby="closerequest" aria-labelledby="confirm-title">
+    <h1 id="confirm-title">Supprimer cette candidature ?</h1>
+    <p id="confirm-text">Cette action est définitive.</p>
+    <form method="dialog" class="confirm-actions">
+      <button value="cancel" class="btn btn-secondary" autofocus>Annuler</button>
+      <button value="delete" class="btn btn-danger">Supprimer</button>
+    </form>
+  </dialog>
+
+  <!-- Hub Recherche simple -->
+  <dialog id="search-hub-dialog" closedby="any" aria-labelledby="search-hub-title">
+    <div class="dialog-header">
+      <h1 id="search-hub-title">Chercher de nouvelles offres</h1>
+      <button type="button" id="btn-close-search-hub" class="btn btn-ghost" aria-label="Fermer">✕</button>
+    </div>
+    <div class="dialog-form">
+      <p class="page-desc" style="margin-bottom:0.8rem;">Clique sur un site pour voir les offres Data 2027 déjà filtrées, puis ajoute celles qui te plaisent juste en dessous :</p>
+      <div class="hub-portals">
+        <a class="btn btn-secondary btn-sm" href="https://ag.wd3.myworkdayjobs.com/fr-CA/Airbus?q=data&amp;workerSubType=f5811cef9cb50193723ed01d470a6e15&amp;locations=f5811cef9cb501ede9109d684c0afc42" target="_blank" rel="noopener noreferrer">Airbus Stage Toulouse (Workday) ↗</a>
+        <a class="btn btn-secondary btn-sm" href="https://pierrefabre.wd3.myworkdayjobs.com/fr-FR/External_Career_Site?q=data&amp;workerSubType=59d348260f3a1009f6f3ddac2fd60000&amp;locations=59d348260f3a1009f6f57ee1a7050000&amp;locations=59d348260f3a1009f6f56889d2fb0000&amp;locations=59d348260f3a1009f71f98402b7c0000&amp;locations=59d348260f3a1009f71f54106f9f0000" target="_blank" rel="noopener noreferrer">Pierre Fabre Stage 81/31 (Workday) ↗</a>
+        <a class="btn btn-secondary btn-sm" href="https://thales.wd3.myworkdayjobs.com/fr-FR/Careers?q=data&amp;workerSubType=47200b8529d910215e133a260a722492&amp;locations=5af4f5cd876001c06d05ca65372b100a" target="_blank" rel="noopener noreferrer">Thales Stage Toulouse (Workday) ↗</a>
+        <a class="btn btn-secondary btn-sm" href="https://www.hellowork.com/fr-fr/emploi/recherche.html?k=stage+data&amp;l=Toulouse&amp;c=Stage" target="_blank" rel="noopener noreferrer">HelloWork Stage Toulouse ↗</a>
+        <a class="btn btn-secondary btn-sm" href="https://www.welcometothejungle.com/fr/pages/stage-toulouse-31000" target="_blank" rel="noopener noreferrer">Welcome to the Jungle ↗</a>
+        <a class="btn btn-secondary btn-sm" href="https://jobs.ragt.com" target="_blank" rel="noopener noreferrer">RAGT Rodez ↗</a>
+      </div>
+
+      <hr style="border:none;border-top:1px solid #e2e8f0;margin:1.1rem 0;">
+
+      <h2 class="hub-subtitle">Ajouter une offre repérée</h2>
+      <form id="quick-offer-form" class="form-grid" style="margin-top:0.5rem;">
+        <div class="field">
+          <label for="qo-entreprise">Entreprise *</label>
+          <input type="text" id="qo-entreprise" required placeholder="Ex. Airbus, Safran…">
+        </div>
+        <div class="field">
+          <label for="qo-poste">Poste *</label>
+          <input type="text" id="qo-poste" required placeholder="Ex. Stage Data Analyst">
+        </div>
+        <div class="field">
+          <label for="qo-lieu">Ville</label>
+          <input type="text" id="qo-lieu" value="Toulouse">
+        </div>
+        <div class="field">
+          <label for="qo-lien">Lien de l'offre *</label>
+          <input type="url" id="qo-lien" required placeholder="https://...">
+        </div>
+        <div style="grid-column:1 / -1;display:flex;justify-content:flex-end;">
+          <button type="submit" class="btn btn-primary">Ajouter dans « À traiter »</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Gabarit d'impression Lettre PDF A4 -->
+  <article id="print-letter" class="print-letter" hidden>
+    <header class="pl-header">
+      <div>
+        <strong class="pl-name">Lucas ASSIÉ</strong>
+        <p>Étudiant BUT3 Informatique (AGED) · Recherche stage Data 4 mois (mars–juin 2027)</p>
+        <p id="pl-contact"></p>
+        <p>LinkedIn : linkedin.com/in/lucas-assié · GitHub : github.com/LucasAssie · Portfolio : lucasassie.github.io/PortfolioSite</p>
+      </div>
+      <div class="pl-dest">
+        <strong id="pl-entreprise"></strong>
+        <p id="pl-lieu"></p>
+        <p id="pl-date"></p>
+      </div>
+    </header>
+    <p class="pl-objet"><strong>Objet :</strong> <span id="pl-objet"></span></p>
+    <div id="pl-body" class="pl-body"></div>
+  </article>
+</body>
+</html>
