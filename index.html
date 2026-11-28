@@ -11,6 +11,7 @@
   <link rel="apple-touch-icon" href="icon.svg">
   <link rel="stylesheet" href="style.css">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -123,9 +124,19 @@
             <p class="page-desc">1. Ouvre l'offre → 2. Prépare lettre/CV → 3. Clique « C'est envoyé ».</p>
           </div>
           <div class="page-head-actions">
+            <button type="button" id="btn-folder-sync" class="btn btn-secondary btn-sm" hidden>📁 Lier dossier CV</button>
             <button type="button" id="btn-semi-auto" class="btn btn-secondary btn-sm">🔍 Chercher sur Workday / HelloWork</button>
             <button type="button" class="btn btn-ghost btn-sm btn-refresh-trigger">↻ Actualiser</button>
           </div>
+        </div>
+
+        <div class="veille-toolbar">
+          <div class="veille-filters" role="group" aria-label="Filtrer par canal de candidature">
+            <button type="button" class="filter-pill" data-veille-filter="all" aria-pressed="true">Toutes (<span id="vf-count-all">0</span>)</button>
+            <button type="button" class="filter-pill" data-veille-filter="mail" aria-pressed="false">✉️ Mail direct (<span id="vf-count-mail">0</span>)</button>
+            <button type="button" class="filter-pill" data-veille-filter="portal" aria-pressed="false">🌐 Portail (<span id="vf-count-portal">0</span>)</button>
+          </div>
+          <p id="folder-sync-status" class="folder-sync-status" hidden></p>
         </div>
 
         <div id="veille-cards" class="cards-grid"></div>
@@ -207,7 +218,7 @@
             <option value="Offre reçue">Offre reçue</option>
             <option value="Sans réponse">Sans réponse</option>
             <option value="Refusée">Refusée</option>
-            <option value="Abandonnée">Abandonnée</option>
+            <option value="Abandonnée">Ignorées / Supprimées</option>
           </select>
         </section>
 
@@ -296,7 +307,7 @@
             <option value="Offre reçue">Offre reçue</option>
             <option value="Sans réponse">Sans réponse</option>
             <option value="Refusée">Refusée</option>
-            <option value="Abandonnée">Abandonnée</option>
+            <option value="Abandonnée">Ignorées / Supprimées</option>
           </select>
         </div>
         <div class="field">

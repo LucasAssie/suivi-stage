@@ -29,7 +29,9 @@ let currentUser = null;
 let allRows = [];
 let authMode = 'signin';
 let activeView = 'veille';
-let pendingDeleteId = null;
+let veilleChannelFilter = 'all';
+let pendingConfirmAction = null;
+let linkedRootHandle = null;
 
 const $ = (id) => document.getElementById(id);
 const todayIso = () => new Date().toISOString().slice(0, 10);
@@ -39,6 +41,27 @@ const addDaysIso = (iso, days) => {
   return d.toISOString().slice(0, 10);
 };
 const cleanLetterText = (text) => String(text || '').replaceAll('lucas-assi%C3%A9', 'lucas-assié').trim();
+const safeFileSlug = (text) =>
+  String(text || 'Offre')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 45) || 'Offre';
+const getOfferFolderName = (row) => `${safeFileSlug(row.entreprise)}_${row.id}`;
+const getFreshnessInfo = (createdAt) => {
+  if (!createdAt) return null;
+  const created = new Date(createdAt);
+  if (Number.isNaN(created.getTime())) return null;
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startCreated = new Date(created.getFullYear(), created.getMonth(), created.getDate());
+  const days = Math.max(0, Math.round((startToday - startCreated) / 86400000));
+  if (days === 0) return { label: "Aujourd'hui", cls: 'chip-fresh' };
+  if (days === 1) return { label: 'Hier', cls: 'chip-fresh' };
+  if (days <= 5) return { label: `Il y a ${days} j`, cls: 'chip-mid' };
+  return { label: `Il y a ${days} j`, cls: 'chip-old' };
+};
 
 // --- ARIA & validation sync ---
 const initValidationSync = () => {
@@ -149,26 +172,115 @@ document.querySelectorAll('[data-nav-view]').forEach((btn) => {
   btn.addEventListener('click', () => switchView(btn.dataset.navView));
 });
 
-// --- Lettre PDF & Mail ---
+// --- Lettre PDF, Mail & Dossier local ---
+const parseLetterParts = (poste, entreprise, text) => {
+  const cleaned = cleanLetterText(text);
+  const lines = cleaned ? cleaned.split(/\r?\n/) : [];
+  let objet = `Candidature Stage Data (4 mois, mars–juin 2027) – ${poste || entreprise || ''}`;
+  let body = cleaned;
+  if (lines[0]?.toLowerCase().startsWith('objet')) {
+    objet = lines[0].replace(/^objet\s*:\s*/i, '').trim();
+    body = lines.slice(1).join('\n').trim();
+  }
+  return { objet, body };
+};
+
+const pdfSafe = (text) =>
+  String(text || '')
+    .replaceAll('œ', 'oe')
+    .replaceAll('Œ', 'OE')
+    .replaceAll('’', "'")
+    .replaceAll('‘', "'")
+    .replaceAll('“', '"')
+    .replaceAll('”', '"')
+    .replaceAll('–', '-')
+    .replaceAll('—', '-')
+    .replaceAll('…', '...')
+    .replaceAll('€', 'EUR')
+    .replace(/[^\x09\x0A\x0D\x20-\xFF]/g, '');
+
+const buildLetterPdfDoc = ({ entreprise, lieu, poste, text }) => {
+  const jsPDF = window.jspdf?.jsPDF;
+  if (!jsPDF) return null;
+  const { objet, body } = parseLetterParts(poste, entreprise, text);
+  if (!body) return null;
+
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const left = 20;
+  const maxW = 170;
+  let y = 20;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(15, 23, 42);
+  doc.text(pdfSafe('Lucas ASSIÉ'), left, y);
+
+  doc.setFontSize(10.5);
+  doc.text(pdfSafe(entreprise || ''), 190, y, { align: 'right' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(51, 65, 85);
+  const contactLine = currentUser?.user_metadata?.contact_line || currentUser?.email || '';
+  const headerLines = [
+    'Étudiant BUT3 Informatique (AGED) · Recherche stage Data 4 mois (mars-juin 2027)',
+    contactLine,
+    'LinkedIn : linkedin.com/in/lucas-assié · GitHub : github.com/LucasAssie · Portfolio : lucasassie.github.io/PortfolioSite'
+  ].filter(Boolean);
+  headerLines.forEach((line, idx) => {
+    doc.text(pdfSafe(line), left, y + 5.5 + idx * 4.5);
+  });
+
+  const dateStr = new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+  if (lieu) doc.text(pdfSafe(lieu), 190, y + 5.5, { align: 'right' });
+  doc.text(pdfSafe(dateStr), 190, y + (lieu ? 10 : 5.5), { align: 'right' });
+
+  y += 22;
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.5);
+  doc.line(left, y, 190, y);
+
+  y += 9;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(17, 24, 39);
+  const objetLines = doc.splitTextToSize(pdfSafe(`Objet : ${objet}`), maxW);
+  doc.text(objetLines, left, y);
+  y += objetLines.length * 5.2 + 5;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10.5);
+  const bodyLines = doc.splitTextToSize(pdfSafe(body), maxW);
+  for (const line of bodyLines) {
+    if (y > 276) {
+      doc.addPage();
+      y = 20;
+    }
+    doc.text(line, left, y);
+    y += 5.1;
+  }
+
+  return { doc, filename: `LM_${safeFileSlug(entreprise)}_Lucas_Assie.pdf` };
+};
+
 const exportLetterPdf = (entreprise, lieu, poste, text) => {
   const cleaned = cleanLetterText(text);
   if (!cleaned) {
     alert('Aucune lettre renseignée pour cette offre.');
     return;
   }
-  const lines = cleaned.split(/\r?\n/);
-  let objet = `Candidature Stage Data (4 mois, mars–juin 2027) – ${poste || ''}`;
-  let bodyText = cleaned;
-  if (lines[0]?.toLowerCase().startsWith('objet')) {
-    objet = lines[0].replace(/^objet\s*:\s*/i, '').trim();
-    bodyText = lines.slice(1).join('\n').trim();
+  const built = buildLetterPdfDoc({ entreprise, lieu, poste, text: cleaned });
+  if (built) {
+    built.doc.save(built.filename);
+    return;
   }
+  const { objet, body } = parseLetterParts(poste, entreprise, cleaned);
   if ($('pl-contact')) $('pl-contact').textContent = currentUser?.user_metadata?.contact_line || currentUser?.email || '';
   $('pl-entreprise').textContent = entreprise || '';
   $('pl-lieu').textContent = lieu || '';
   $('pl-date').textContent = new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
   $('pl-objet').textContent = objet;
-  $('pl-body').textContent = bodyText;
+  $('pl-body').textContent = body;
   $('print-letter').hidden = false;
   window.print();
 };
@@ -184,19 +296,184 @@ const extractEmail = (val) => {
 
 const buildMailtoHref = (row) => {
   const to = extractEmail(row.email_tel);
-  const text = cleanLetterText(row.lettre_motivation);
-  const lines = text ? text.split(/\r?\n/) : [];
-  let subject = `Candidature Stage Data (4 mois, mars–juin 2027) – ${row.poste || row.entreprise || ''} – Lucas ASSIÉ`;
-  let body = text;
-  if (lines[0]?.toLowerCase().startsWith('objet')) {
-    subject = lines[0].replace(/^objet\s*:\s*/i, '').trim();
-    body = lines.slice(1).join('\n').trim();
-  }
+  const parsed = parseLetterParts(row.poste, row.entreprise, row.lettre_motivation);
+  let body = parsed.body;
   if (!body) {
     const sig = currentUser?.user_metadata?.mail_signature || currentUser?.email || '';
     body = `Bonjour,\n\nVeuillez trouver ci-joint mon CV pour le poste ${row.poste || ''} chez ${row.entreprise || ''}.\n\nCordialement,\nLucas ASSIÉ\n${sig}`;
   }
-  return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body.slice(0, 1700))}`;
+  return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(parsed.objet)}&body=${encodeURIComponent(body.slice(0, 1700))}`;
+};
+
+// --- Synchronisation dossier local (Chrome / Edge desktop) ---
+const supportsLocalFolders = () => 'showDirectoryPicker' in window;
+
+const openHandleDb = () =>
+  new Promise((resolve, reject) => {
+    const req = indexedDB.open('suivi-stage-fs', 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains('handles')) req.result.createObjectStore('handles');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+
+const getSavedDirHandle = async () => {
+  try {
+    const db = await openHandleDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction('handles', 'readonly');
+      const req = tx.objectStore('handles').get('rootDir');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+};
+
+const saveDirHandle = async (handle) => {
+  try {
+    const db = await openHandleDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction('handles', 'readwrite');
+      tx.objectStore('handles').put(handle, 'rootDir');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore storage errors in private mode
+  }
+};
+
+const setFolderUi = (btnLabel, statusText) => {
+  const btn = $('btn-folder-sync');
+  const status = $('folder-sync-status');
+  if (!supportsLocalFolders()) {
+    if (btn) btn.hidden = true;
+    if (status) status.hidden = true;
+    return;
+  }
+  if (btn) {
+    btn.hidden = false;
+    btn.textContent = btnLabel;
+  }
+  if (status) {
+    status.hidden = !statusText;
+    status.textContent = statusText || '';
+  }
+};
+
+const writeBytesIfChanged = async (dirHandle, filename, bytes) => {
+  try {
+    const existing = await dirHandle.getFileHandle(filename);
+    const file = await existing.getFile();
+    if (file.size === bytes.byteLength) return;
+  } catch {
+    // File does not exist yet
+  }
+  const fh = await dirHandle.getFileHandle(filename, { create: true });
+  const writable = await fh.createWritable();
+  await writable.write(bytes);
+  await writable.close();
+};
+
+const readOptionalFileBytes = async (dirHandle, filename) => {
+  try {
+    const fh = await dirHandle.getFileHandle(filename);
+    const f = await fh.getFile();
+    return new Uint8Array(await f.arrayBuffer());
+  } catch {
+    return null;
+  }
+};
+
+const removeOfferFolder = async (row) => {
+  if (!supportsLocalFolders() || !row?.id) return;
+  const handle = linkedRootHandle || (await getSavedDirHandle());
+  if (!handle) return;
+  try {
+    if ((await handle.queryPermission({ mode: 'readwrite' })) !== 'granted') return;
+    linkedRootHandle = handle;
+    const apDir = await handle.getDirectoryHandle('A_Postuler');
+    await apDir.removeEntry(getOfferFolderName(row), { recursive: true });
+  } catch {
+    // Folder already absent or not created yet
+  }
+};
+
+const syncLocalFolders = async ({ interactive = false, pickNew = false } = {}) => {
+  if (!supportsLocalFolders()) {
+    setFolderUi('', '');
+    return;
+  }
+
+  let handle = pickNew ? null : linkedRootHandle || (await getSavedDirHandle());
+  if (!handle) {
+    if (!interactive) {
+      setFolderUi('📁 Lier dossier Recherche stage', 'Dossier local non lié (optionnel sur PC)');
+      return;
+    }
+    try {
+      handle = await window.showDirectoryPicker({ id: 'recherche-stage', mode: 'readwrite' });
+      await saveDirHandle(handle);
+    } catch {
+      return;
+    }
+  }
+
+  let perm = await handle.queryPermission({ mode: 'readwrite' });
+  if (perm !== 'granted' && interactive) {
+    perm = await handle.requestPermission({ mode: 'readwrite' });
+  }
+  if (perm !== 'granted') {
+    linkedRootHandle = handle;
+    setFolderUi('📁 Reconnecter dossier CV', 'Clique sur « Reconnecter dossier CV » pour synchroniser A_Postuler/');
+    return;
+  }
+
+  linkedRootHandle = handle;
+  setFolderUi('↻ Sync dossier CV', 'Synchronisation de A_Postuler/…');
+
+  const [cvClassique, cvData] = await Promise.all([
+    readOptionalFileBytes(handle, 'CV_Lucas_Assie.pdf'),
+    readOptionalFileBytes(handle, 'CV_Lucas_Assie_Data.pdf')
+  ]);
+
+  const apDir = await handle.getDirectoryHandle('A_Postuler', { create: true });
+  const todoRows = allRows.filter((r) => r.statut === 'À postuler');
+  const activeFolders = new Set(todoRows.map(getOfferFolderName));
+
+  for await (const [name, entry] of apDir.entries()) {
+    if (entry.kind === 'directory' && !activeFolders.has(name)) {
+      await apDir.removeEntry(name, { recursive: true });
+    }
+  }
+
+  for (const row of todoRows) {
+    const sub = await apDir.getDirectoryHandle(getOfferFolderName(row), { create: true });
+    const wantClassique = row.cv_utilise === 'CV_Lucas_Assie.pdf';
+    const cvName = wantClassique ? 'CV_Lucas_Assie.pdf' : 'CV_Lucas_Assie_Data.pdf';
+    const cvBytes = wantClassique ? cvClassique || cvData : cvData || cvClassique;
+    if (cvBytes) {
+      await writeBytesIfChanged(sub, cvName, cvBytes);
+    }
+    if (row.lettre_motivation) {
+      const built = buildLetterPdfDoc({
+        entreprise: row.entreprise,
+        lieu: row.lieu,
+        poste: row.poste,
+        text: row.lettre_motivation
+      });
+      if (built) {
+        const lmBytes = new Uint8Array(built.doc.output('arraybuffer'));
+        await writeBytesIfChanged(sub, built.filename, lmBytes);
+      }
+    }
+  }
+
+  const cvWarn = !cvClassique && !cvData ? ' (CV PDF introuvables à la racine : choisis bien « Recherche stage »)' : '';
+  setFolderUi('↻ Sync dossier CV', `✅ A_Postuler/ prêt (${todoRows.length} dossiers)${cvWarn}`);
 };
 
 // --- Auth ---
@@ -277,6 +554,7 @@ const loadCandidatures = async () => {
   allRows = data || [];
   $('seed-banner').hidden = allRows.length > 0;
   renderAll();
+  syncLocalFolders({ interactive: false });
 };
 
 const isRelanceDue = (row) => {
@@ -286,21 +564,22 @@ const isRelanceDue = (row) => {
 };
 
 const updateBadgesAndKPIs = () => {
-  const veilleRows = allRows.filter((r) => r.statut === 'À postuler');
-  const attenteRows = allRows.filter((r) => ACTIVE_ATTENTE_STATUTS.has(r.statut));
+  const visibleRows = allRows.filter((r) => r.statut !== 'Abandonnée');
+  const veilleRows = visibleRows.filter((r) => r.statut === 'À postuler');
+  const attenteRows = visibleRows.filter((r) => ACTIVE_ATTENTE_STATUTS.has(r.statut));
   const dueRows = attenteRows.filter(isRelanceDue);
-  const entretiens = allRows.filter((r) => ['Entretien programmé', 'Entretien passé', 'Offre reçue'].includes(r.statut));
-  const refus = allRows.filter((r) => r.statut === 'Refusée');
+  const entretiens = visibleRows.filter((r) => ['Entretien programmé', 'Entretien passé', 'Offre reçue'].includes(r.statut));
+  const refus = visibleRows.filter((r) => r.statut === 'Refusée');
 
   $('badge-veille').textContent = veilleRows.length;
   $('badge-attente').textContent = attenteRows.length;
-  $('badge-recap').textContent = allRows.length;
+  $('badge-recap').textContent = visibleRows.length;
   $('mob-badge-veille').textContent = veilleRows.length;
   $('mob-badge-attente').textContent = attenteRows.length;
-  $('mob-badge-recap').textContent = allRows.length;
+  $('mob-badge-recap').textContent = visibleRows.length;
   $('attente-due-count').textContent = dueRows.length;
 
-  $('kpi-total').textContent = allRows.length;
+  $('kpi-total').textContent = visibleRows.length;
   $('kpi-todo').textContent = veilleRows.length;
   $('kpi-active').textContent = attenteRows.length;
   $('kpi-relance').textContent = dueRows.length;
@@ -309,8 +588,28 @@ const updateBadgesAndKPIs = () => {
 };
 
 // --- Page 1 : À traiter (3 étapes simples) ---
+const requestCardIgnore = (row) => {
+  pendingConfirmAction = { type: 'ignore', row };
+  $('confirm-title').textContent = `Supprimer « ${row.entreprise} » ?`;
+  $('confirm-text').textContent = "Elle disparaîtra de ton suivi (et de A_Postuler/), et la veille du matin ne la reproposera pas.";
+  $('confirm-dialog').showModal();
+};
+
 const renderVeille = () => {
-  const rows = allRows.filter((r) => r.statut === 'À postuler');
+  const allVeille = allRows.filter((r) => r.statut === 'À postuler');
+  const mailCount = allVeille.filter((r) => Boolean(extractEmail(r.email_tel))).length;
+  const portalCount = allVeille.length - mailCount;
+  if ($('vf-count-all')) $('vf-count-all').textContent = allVeille.length;
+  if ($('vf-count-mail')) $('vf-count-mail').textContent = mailCount;
+  if ($('vf-count-portal')) $('vf-count-portal').textContent = portalCount;
+
+  const rows = allVeille.filter((r) => {
+    const hasEmail = Boolean(extractEmail(r.email_tel));
+    if (veilleChannelFilter === 'mail') return hasEmail;
+    if (veilleChannelFilter === 'portal') return !hasEmail;
+    return true;
+  });
+
   rows.sort((a, b) => {
     const pa = PRIO_ORDER[a.priorite] ?? 1;
     const pb = PRIO_ORDER[b.priorite] ?? 1;
@@ -319,9 +618,17 @@ const renderVeille = () => {
 
   const container = $('veille-cards');
   container.replaceChildren();
-  $('veille-empty').hidden = rows.length > 0;
+  const emptyEl = $('veille-empty');
+  emptyEl.hidden = rows.length > 0;
+  if (rows.length === 0) {
+    emptyEl.textContent =
+      veilleChannelFilter === 'mail' && allVeille.length > 0
+        ? 'Aucune offre par mail direct à traiter (toutes les offres actuelles passent par un portail).'
+        : 'Aucune offre à traiter pour le moment.';
+  }
 
   for (const row of rows) {
+    const email = extractEmail(row.email_tel);
     const card = document.createElement('article');
     card.className = 'offer-card';
 
@@ -344,6 +651,20 @@ const renderVeille = () => {
 
     const meta = document.createElement('div');
     meta.className = 'card-meta';
+
+    const channelChip = document.createElement('span');
+    channelChip.className = `chip ${email ? 'chip-mail' : 'chip-portal'}`;
+    channelChip.textContent = email ? `✉️ Mail : ${email}` : '🌐 Portail';
+    meta.appendChild(channelChip);
+
+    const fresh = getFreshnessInfo(row.created_at);
+    if (fresh) {
+      const fChip = document.createElement('span');
+      fChip.className = `chip ${fresh.cls}`;
+      fChip.textContent = fresh.label;
+      meta.appendChild(fChip);
+    }
+
     for (const label of [row.lieu, row.source].filter(Boolean)) {
       const c = document.createElement('span');
       c.className = 'chip';
@@ -368,20 +689,37 @@ const renderVeille = () => {
     const actions = document.createElement('div');
     actions.className = 'card-actions';
 
+    if (email) {
+      const mailBtn = document.createElement('a');
+      mailBtn.href = buildMailtoHref(row);
+      mailBtn.className = 'btn btn-primary btn-sm';
+      mailBtn.textContent = '1. Envoyer mail ✉';
+      actions.appendChild(mailBtn);
+    }
+
     if (row.lien_offre) {
       const link = document.createElement('a');
       link.href = row.lien_offre;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      link.className = 'btn btn-primary btn-sm';
-      link.textContent = "1. Voir l'offre ↗";
+      link.className = `btn ${email ? 'btn-secondary' : 'btn-primary'} btn-sm`;
+      link.textContent = email ? 'Offre ↗' : "1. Voir l'offre ↗";
       actions.appendChild(link);
+    }
+
+    if (row.lettre_motivation) {
+      const pdfBtn = document.createElement('button');
+      pdfBtn.type = 'button';
+      pdfBtn.className = 'btn btn-secondary btn-sm';
+      pdfBtn.textContent = '⬇️ Lettre PDF';
+      pdfBtn.addEventListener('click', () => exportLetterPdf(row.entreprise, row.lieu, row.poste, row.lettre_motivation));
+      actions.appendChild(pdfBtn);
     }
 
     const prepBtn = document.createElement('button');
     prepBtn.type = 'button';
     prepBtn.className = 'btn btn-secondary btn-sm';
-    prepBtn.textContent = extractEmail(row.email_tel) ? '2. Lettre & Mail' : '2. Lettre & CV';
+    prepBtn.textContent = '2. Modifier / Lettre';
     prepBtn.addEventListener('click', () => openDialog(row));
     actions.appendChild(prepBtn);
 
@@ -396,9 +734,19 @@ const renderVeille = () => {
         .from('candidatures')
         .update({ statut: 'Candidature envoyée', date_candidature: today, relance_prevue: relance })
         .eq('id', row.id);
-      if (!error) await loadCandidatures();
+      if (!error) {
+        await removeOfferFolder(row);
+        await loadCandidatures();
+      }
     });
     actions.appendChild(sentBtn);
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-danger-soft btn-sm';
+    delBtn.textContent = '🗑️ Supprimer';
+    delBtn.addEventListener('click', () => requestCardIgnore(row));
+    actions.appendChild(delBtn);
 
     card.appendChild(actions);
     container.appendChild(card);
@@ -497,7 +845,9 @@ const renderRecap = () => {
   const filtered = allRows.filter((r) => {
     if (st === '__relance__') {
       if (!isRelanceDue(r)) return false;
-    } else if (st && r.statut !== st) {
+    } else if (st) {
+      if (r.statut !== st) return false;
+    } else if (r.statut === 'Abandonnée') {
       return false;
     }
     if (q) {
@@ -542,9 +892,12 @@ const renderRecap = () => {
       const { error } = await supabaseClient.from('candidatures').update({ statut: sel.value }).eq('id', row.id);
       if (!error) {
         row.statut = sel.value;
+        if (sel.value !== 'À postuler') await removeOfferFolder(row);
+        else await syncLocalFolders({ interactive: false });
         updateBadgesAndKPIs();
         renderVeille();
         renderAttente();
+        renderRecap();
       }
     });
     tdStatut.appendChild(sel);
@@ -640,7 +993,7 @@ const openDialog = (row = null) => {
   };
   syncDialogLinks(row || {});
   $('btn-delete').hidden = !row;
-  pendingDeleteId = row?.id || null;
+  pendingConfirmAction = row ? { type: 'delete', row } : null;
   $('candidature-dialog').showModal();
 };
 
@@ -747,20 +1100,51 @@ $('candidature-form').addEventListener('submit', async (e) => {
     alert(`Erreur : ${error.message}`);
     return;
   }
+  if (id && payload.statut !== 'À postuler') {
+    await removeOfferFolder({ id: Number(id), entreprise: payload.entreprise });
+  }
   $('candidature-dialog').close();
   await loadCandidatures();
 });
 
 $('btn-delete').addEventListener('click', () => {
-  if (!pendingDeleteId) return;
+  if (!pendingConfirmAction) return;
+  $('confirm-title').textContent = 'Supprimer définitivement cette candidature ?';
+  $('confirm-text').textContent = 'Cette action la supprime complètement de la base de données.';
   $('confirm-dialog').showModal();
+});
+
+$('btn-folder-sync')?.addEventListener('click', (e) => {
+  syncLocalFolders({ interactive: true, pickNew: e.shiftKey });
+});
+
+document.querySelectorAll('[data-veille-filter]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    veilleChannelFilter = btn.dataset.veilleFilter || 'all';
+    document.querySelectorAll('[data-veille-filter]').forEach((b) => {
+      b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+    });
+    renderVeille();
+  });
 });
 
 $('confirm-dialog').addEventListener('close', async () => {
   const choice = $('confirm-dialog').returnValue;
   $('confirm-dialog').returnValue = '';
-  if (choice === 'delete' && pendingDeleteId) {
-    await supabaseClient.from('candidatures').delete().eq('id', pendingDeleteId);
+  const action = pendingConfirmAction;
+  if (choice !== 'delete' || !action?.row?.id) return;
+  pendingConfirmAction = null;
+
+  if (action.type === 'ignore') {
+    await supabaseClient.from('candidatures').update({ statut: 'Abandonnée' }).eq('id', action.row.id);
+    await removeOfferFolder(action.row);
+    await loadCandidatures();
+    return;
+  }
+
+  if (action.type === 'delete') {
+    await supabaseClient.from('candidatures').delete().eq('id', action.row.id);
+    await removeOfferFolder(action.row);
     $('candidature-dialog').close();
     await loadCandidatures();
   }
