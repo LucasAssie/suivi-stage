@@ -557,7 +557,11 @@ const loadCandidatures = async () => {
   syncLocalFolders({ interactive: false });
 };
 
+const canFollowUp = (row) =>
+  Boolean(extractEmail(row.email_tel) || String(row.contact || '').trim() || row.source === 'Réseau / Recommandation');
+
 const isRelanceDue = (row) => {
+  if (!canFollowUp(row)) return false;
   if (!row.relance_prevue) return false;
   if (!ACTIVE_RELANCE_STATUTS.has(row.statut)) return false;
   return row.relance_prevue <= todayIso();
@@ -729,7 +733,7 @@ const renderVeille = () => {
     sentBtn.textContent = "3. C'est envoyé ✓";
     sentBtn.addEventListener('click', async () => {
       const today = todayIso();
-      const relance = addDaysIso(today, 7);
+      const relance = canFollowUp(row) ? addDaysIso(today, 7) : null;
       const { error } = await supabaseClient
         .from('candidatures')
         .update({ statut: 'Candidature envoyée', date_candidature: today, relance_prevue: relance })
@@ -771,6 +775,7 @@ const renderAttente = () => {
   $('attente-empty').hidden = rows.length > 0;
 
   for (const row of rows) {
+    const followable = canFollowUp(row);
     const due = isRelanceDue(row);
     const card = document.createElement('article');
     card.className = `offer-card${due ? ' is-due' : ''}`;
@@ -797,7 +802,8 @@ const renderAttente = () => {
     for (const label of [
       row.lieu,
       row.date_candidature ? `Envoyée : ${row.date_candidature}` : null,
-      row.relance_prevue ? `Relance : ${row.relance_prevue}` : null
+      followable && row.relance_prevue ? `Relance : ${row.relance_prevue}` : null,
+      !followable ? '🌐 Portail (sans relance mail)' : null
     ].filter(Boolean)) {
       const c = document.createElement('span');
       c.className = 'chip';
@@ -809,7 +815,7 @@ const renderAttente = () => {
     const actions = document.createElement('div');
     actions.className = 'card-actions';
 
-    if (due || ACTIVE_RELANCE_STATUTS.has(row.statut)) {
+    if (followable && (due || ACTIVE_RELANCE_STATUTS.has(row.statut))) {
       const relBtn = document.createElement('button');
       relBtn.type = 'button';
       relBtn.className = 'btn btn-primary btn-sm';
@@ -823,6 +829,14 @@ const renderAttente = () => {
         if (!error) await loadCandidatures();
       });
       actions.appendChild(relBtn);
+    } else if (row.lien_offre) {
+      const siteBtn = document.createElement('a');
+      siteBtn.href = row.lien_offre;
+      siteBtn.target = '_blank';
+      siteBtn.rel = 'noopener noreferrer';
+      siteBtn.className = 'btn btn-secondary btn-sm';
+      siteBtn.textContent = "Voir l'offre ↗";
+      actions.appendChild(siteBtn);
     }
 
     const editBtn = document.createElement('button');
