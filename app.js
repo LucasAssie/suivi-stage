@@ -760,8 +760,12 @@ const renderVeille = () => {
 // --- Page 2 : En attente ---
 const renderAttente = () => {
   const onlyDue = $('attente-only-due').checked;
+  const q = ($('attente-search')?.value || '').trim().toLowerCase();
   let rows = allRows.filter((r) => ACTIVE_ATTENTE_STATUTS.has(r.statut));
   if (onlyDue) rows = rows.filter(isRelanceDue);
+  if (q) {
+    rows = rows.filter((r) => `${r.entreprise} ${r.poste} ${r.lieu || ''}`.toLowerCase().includes(q));
+  }
 
   rows.sort((a, b) => {
     const da = isRelanceDue(a) ? 0 : 1;
@@ -845,6 +849,25 @@ const renderAttente = () => {
     editBtn.textContent = 'Modifier statut';
     editBtn.addEventListener('click', () => openDialog(row));
     actions.appendChild(editBtn);
+
+    const refusBtn = document.createElement('button');
+    refusBtn.type = 'button';
+    refusBtn.className = 'btn btn-danger-soft btn-sm';
+    refusBtn.textContent = '❌ Refusée';
+    refusBtn.addEventListener('click', async () => {
+      refusBtn.disabled = true;
+      const { error } = await supabaseClient
+        .from('candidatures')
+        .update({ statut: 'Refusée', relance_prevue: null })
+        .eq('id', row.id);
+      if (error) {
+        refusBtn.disabled = false;
+        alert(`Erreur : ${error.message}`);
+        return;
+      }
+      await loadCandidatures();
+    });
+    actions.appendChild(refusBtn);
 
     card.appendChild(actions);
     container.appendChild(card);
@@ -948,6 +971,7 @@ const renderAll = () => {
 
 // --- Event listeners ---
 $('attente-only-due').addEventListener('change', renderAttente);
+$('attente-search')?.addEventListener('input', renderAttente);
 document.querySelectorAll('.btn-refresh-trigger').forEach((b) => b.addEventListener('click', loadCandidatures));
 
 for (const id of ['filter-search', 'filter-statut']) {
